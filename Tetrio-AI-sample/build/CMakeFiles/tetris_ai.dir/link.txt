@@ -1,0 +1,1 @@
+/usr/bin/c++ -O3 -DNDEBUG -Wl,--dependency-file=CMakeFiles/tetris_ai.dir/link.d CMakeFiles/tetris_ai.dir/src/main.cpp.o CMakeFiles/tetris_ai.dir/src/TetrisAI.cpp.o -o tetris_ai

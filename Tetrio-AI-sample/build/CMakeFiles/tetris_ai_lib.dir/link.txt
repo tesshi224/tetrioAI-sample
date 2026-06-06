@@ -1,0 +1,2 @@
+/usr/bin/ar qc libtetris_ai_lib.a CMakeFiles/tetris_ai_lib.dir/src/TetrisAI.cpp.o
+/usr/bin/ranlib libtetris_ai_lib.a
