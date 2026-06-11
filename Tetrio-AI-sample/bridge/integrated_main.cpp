@@ -307,6 +307,14 @@ static bool TryRotateWithSRS(
     return false;
 }
 
+// ■ Bug fix (lastKick 過剰一致による経路探索失敗):
+//   従来は s.lastKick != move.lastKick で即不一致としていた。しかし lastKick は
+//   「最後にどのキックで入ったか」という到達経路の副産物に過ぎず、最終的に盤面に
+//   占める (x, y, rot) が同じなら入力としては等価である（ハードドロップで確定）。
+//   横移動主体の BFS では lastKick が move.lastKick (回転キック由来の 1〜5) と
+//   一致しないため、AI が選んだ配置への経路がしばしば「見つからない」と誤判定され、
+//   その結果ピースが横移動されないまま中央でハードドロップされていた。
+//   → lastKick の一致要求を撤廃し、最終的な占有位置 (x, y, rot) のみで判定する。
 static bool MatchesPlacementAfterHardDrop(
     const Board& board,
     MinoType piece,
@@ -314,7 +322,6 @@ static bool MatchesPlacementAfterHardDrop(
     const Placement& move
 ) {
     if (s.x != move.x || s.rot != (move.rot & 3)) return false;
-    if (s.lastKick != move.lastKick) return false;
     int landingY = s.y - board.CalcDropDistance(piece, s.rot, s.x, s.y);
     return landingY == move.y;
 }
@@ -322,8 +329,7 @@ static bool MatchesPlacementAfterHardDrop(
 static bool MatchesPlacementExact(const PlanState& s, const Placement& move) {
     return s.x == move.x
         && s.y == move.y
-        && s.rot == (move.rot & 3)
-        && s.lastKick == move.lastKick;
+        && s.rot == (move.rot & 3);
 }
 
 static bool FindInputPath(
@@ -437,17 +443,42 @@ static bool PlanKeySequence(
         start = {state.current.x, state.current.y, state.current.rot & 3, 0};
     }
 
-    if (board.Collision(piece, start.rot, start.x, start.y)) {
-        if (!board.Collision(piece, start.rot, start.x, start.y + 1)) {
-            ++start.y;
-        } else {
-            return false;
+    // ■ Bug fix (起点衝突で move を捨てない):
+    //   vision が返す current 位置は、落下ピースの分離漏れ(幽霊ブロック)や
+    //   認識ノイズで board と衝突することがある。旧実装は 1 段上げて駄目なら
+    //   即 return false → 『skip move』でピースが中央に積み上がっていた。
+    //   操作ピースは必ずスポーン地点から動かせるはずなので、起点が衝突したら
+    //   数段上げ、最後は正規スポーン状態へフォールバックして経路探索を続ける。
+    auto resolveStart = [&](PlanState& s) -> bool {
+        if (!board.Collision(piece, s.rot, s.x, s.y)) return true;
+        for (int up = 1; up <= 3; ++up) {
+            if (!board.Collision(piece, s.rot, s.x, s.y + up)) { s.y += up; return true; }
         }
+        return false;
+    };
+
+    if (!resolveStart(start)) {
+        // 認識起点が解決不能 → 正規スポーン状態から計画し直す
+        PlanState spawn{TetrisConst::SPAWN_X, TetrisConst::SPAWN_Y, 0, 0};
+        if (!resolveStart(spawn)) {
+            return false;  // スポーンすら埋まっている = 実質ゲームオーバー
+        }
+        start = spawn;
     }
 
     std::vector<LocalKey> movement;
     bool found = FindInputPath(board, piece, start, move, false, movement)
               || FindInputPath(board, piece, start, move, true, movement);
+
+    // それでも見つからなければ、最後の保険として正規スポーン起点で再探索。
+    if (!found && !move.usedHold &&
+        !(start.x == TetrisConst::SPAWN_X && start.y == TetrisConst::SPAWN_Y && start.rot == 0)) {
+        PlanState spawn{TetrisConst::SPAWN_X, TetrisConst::SPAWN_Y, 0, 0};
+        if (resolveStart(spawn)) {
+            found = FindInputPath(board, piece, spawn, move, false, movement)
+                 || FindInputPath(board, piece, spawn, move, true, movement);
+        }
+    }
     if (!found) return false;
 
     if (move.usedHold) {
