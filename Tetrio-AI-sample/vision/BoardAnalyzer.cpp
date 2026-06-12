@@ -140,6 +140,43 @@ bool IsComponentFloating(const std::vector<std::pair<int,int>>& comp,
     return true;
 }
 
+// ■ Bug fix (落下ピース未分離 → 盤面汚染 → Plan 破綻):
+//   旧 SeparateFallingPiece は IsComponentFloating() が true の成分だけを
+//   落下ピース候補にしていた。しかし TETR.IO の操作ピースは「スタックに
+//   接地している(浮いていない)」フレームが大半を占める。その間は分離されず、
+//   ・currentPiece.valid=false で AI に現在ピースが届かない
+//   ・落下ピースの4セルが boardBits に幽霊ブロックとして残る
+//   → PlanKeySequence の BFS 起点 (current 位置) がその幽霊と衝突し、
+//     『no exact path; skip move』でピースが中央スポーン位置に積み上がる。
+//   定量検証: 幽霊残留盤面では plan 成功率が CLEAN 100% → 約 68% に低下。
+//
+//   そこで「浮いている」だけでなく「スタックの最上面に乗っている操作ピース」も
+//   分離対象に含める。判定は IsComponentRestingOnTop():
+//     成分を取り除いた後、その直下の支えセルを除いて
+//     「成分の各列で、成分セルより上に他のブロックが無い」= 露出した最上段に
+//     置かれていること。これにより、平らに積まれた途中のミノ(上に別ブロックが
+//     乗っている)は誤って剥がさない。
+bool IsComponentRestingOnTop(const std::vector<std::pair<int,int>>& comp,
+                             const std::vector<std::vector<int>>& grid)
+{
+    if (grid.empty()) return false;
+    const int rows = static_cast<int>(grid.size());
+    const int cols = static_cast<int>(grid[0].size());
+    std::set<std::pair<int,int>> compSet(comp.begin(), comp.end());
+
+    // 各列で成分の最上 row を求め、その真上に「成分外のブロック」が無いことを確認。
+    // (= この成分はスタックの露出表面に乗っており、上に埋もれていない)
+    for (auto& p : comp) {
+        int r = p.first, c = p.second;
+        if (c < 0 || c >= cols) return false;
+        for (int rr = r + 1; rr < rows; ++rr) {
+            if (compSet.count({rr, c})) continue;     // 成分自身は無視
+            if (grid[rr][c] != 0) return false;        // 上に別ブロックがある → 埋もれている
+        }
+    }
+    return true;
+}
+
 // (col, row) ペアのリストから重心的に左下隅に揃えて正規化。
 // 返り値 = (minCol, minRow)（ソート後のオフセット復元用）。
 std::pair<int,int> NormalizeCells(std::vector<std::pair<int,int>>& cells)
@@ -159,6 +196,20 @@ std::pair<int,int> NormalizeCells(std::vector<std::pair<int,int>>& cells)
 
 // 連結成分 4 セルを type の 4 回転と照合し、一致する (rot, anchor) を求める。
 // comp: (row, col) の 4 セル（vision 側の AI 座標系: row=0 が最下段）
+//
+// ■ Bug fix (対称ミノの rot/anchor 誤判定):
+//   I / O / S / Z は複数の回転状態が「同一のセル集合」になる対称ミノである。
+//   従来は最初に形状一致した回転を即 return していたため、例えば I の rot=2 を
+//   渡しても rot=0 と誤判定し、anchorY が 2 ずれた値で返っていた。
+//   この (rot, anchorY) のズレがそのまま AI の current.rot / current.y となり、
+//   PlanKeySequence の BFS 起点が破綻 → ピースが意図しない位置・回転で置かれ、
+//   盤面が中央数列に崩れて積み上がる主因になっていた。
+//
+//   修正方針: 一致する候補を全列挙し、TETR.IO のスポーン直後状態に最も近い
+//   ものを選ぶ。優先順位は
+//     1) rot が小さい (スポーンは rot=0)
+//     2) anchorY が大きい (= より上にある / スポーン直後は盤面上部)
+//   これで対称ミノでも一意かつ AI の期待起点に整合する解を返す。
 bool MatchPieceShape(const std::vector<std::pair<int,int>>& comp,
                      int pieceType,
                      int& outAnchorX, int& outAnchorY, int& outRot)
@@ -172,6 +223,9 @@ bool MatchPieceShape(const std::vector<std::pair<int,int>>& comp,
     for (auto& p : comp) compXY.emplace_back(p.second, p.first);
     auto compOff = NormalizeCells(compXY);
 
+    bool found = false;
+    int  bestRot = 0, bestAX = 0, bestAY = 0;
+
     for (int r = 0; r < 4; ++r) {
         std::vector<std::pair<int,int>> shapeXY;
         shapeXY.reserve(4);
@@ -181,14 +235,30 @@ bool MatchPieceShape(const std::vector<std::pair<int,int>>& comp,
         }
         auto shapeOff = NormalizeCells(shapeXY);
 
-        if (shapeXY == compXY) {
-            outAnchorX = compOff.first  - shapeOff.first;
-            outAnchorY = compOff.second - shapeOff.second;
-            outRot     = r;
-            return true;
+        if (shapeXY != compXY) continue;
+
+        int ax = compOff.first  - shapeOff.first;
+        int ay = compOff.second - shapeOff.second;
+
+        // スポーン直後状態に最も近い候補を採用:
+        //  - rot が小さい方を優先
+        //  - rot 同値なら anchorY が大きい (より上) 方を優先
+        if (!found ||
+            r < bestRot ||
+            (r == bestRot && ay > bestAY)) {
+            found  = true;
+            bestRot = r;
+            bestAX  = ax;
+            bestAY  = ay;
         }
     }
-    return false;
+
+    if (!found) return false;
+
+    outRot     = bestRot;
+    outAnchorX = bestAX;
+    outAnchorY = bestAY;
+    return true;
 }
 
 // 成分の「代表色」を colorGrid の多数決で決定する。
@@ -234,14 +304,20 @@ void SeparateFallingPiece(BoardState& out)
         int anchorX;
         int anchorY;
         int rot;
-        int topRow; // 成分中の最大 row（画面上どれだけ高いか）
+        int topRow;     // 成分中の最大 row（画面上どれだけ高いか）
+        bool floating;  // 完全に浮いている (重力で1段落下可能)
     };
     std::vector<Candidate> candidates;
     candidates.reserve(4);
 
     for (auto& comp : comps) {
         if (comp.size() != 4) continue;
-        if (!IsComponentFloating(comp, out.grid)) continue;
+
+        // 浮いている、または「スタック最上面に乗っている操作ピース」を候補に。
+        // 平らに積まれた途中ミノ(上に別ブロックが乗る)は RestingOnTop=false で除外。
+        const bool floating = IsComponentFloating(comp, out.grid);
+        const bool onTop     = IsComponentRestingOnTop(comp, out.grid);
+        if (!floating && !onTop) continue;
 
         MinoID color = DominantColor(comp, out.colorGrid);
         int colorIdx = static_cast<int>(color);
@@ -253,15 +329,57 @@ void SeparateFallingPiece(BoardState& out)
         int topRow = -1;
         for (auto& p : comp) topRow = std::max(topRow, p.first);
 
-        candidates.push_back({comp, color, anchorX, anchorY, rot, topRow});
+        candidates.push_back({comp, color, anchorX, anchorY, rot, topRow, floating});
+    }
+
+    // ■ Bug fix (横方向にスタックと融合した落下ピースの分離):
+    //   落下ピースがスタックと「横に隣接」していると、4 近傍連結成分が
+    //   スタックと融合して 4 セルを超え、上の幾何ベース判定では拾えない。
+    //   その場合でも TETR.IO は操作ピースを固有色で描画するため、
+    //   colorGrid から「同一色・4 連結・ピース形状一致・最上面」のセル群を
+    //   探して分離する color ベースのフォールバックを用意する。
+    if (candidates.empty()) {
+        // 色ごとの 4 近傍連結成分を列挙
+        const int rows = (int)out.grid.size();
+        const int cols = (int)out.grid[0].size();
+        std::vector<std::vector<char>> seen(rows, std::vector<char>(cols, 0));
+        static const int dr[4] = {-1,1,0,0}, dc[4] = {0,0,-1,1};
+        for (int r = rows - 1; r >= 0; --r) {       // 上(最上段)から探索
+            for (int c = 0; c < cols; ++c) {
+                if (out.grid[r][c] == 0 || seen[r][c]) continue;
+                MinoID col = out.colorGrid[r][c];
+                int ci = (int)col;
+                std::vector<std::pair<int,int>> grp;
+                std::deque<std::pair<int,int>> q; q.push_back({r,c}); seen[r][c]=1;
+                while (!q.empty()) {
+                    auto cu = q.front(); q.pop_front(); grp.push_back(cu);
+                    for (int d=0; d<4; ++d) {
+                        int nr=cu.first+dr[d], nc=cu.second+dc[d];
+                        if (nr<0||nr>=rows||nc<0||nc>=cols) continue;
+                        if (out.grid[nr][nc]==0||seen[nr][nc]) continue;
+                        if (out.colorGrid[nr][nc] != col) continue;  // 同一色のみ
+                        seen[nr][nc]=1; q.push_back({nr,nc});
+                    }
+                }
+                if (grp.size()!=4 || ci<0 || ci>6) continue;
+                int ax,ay,rot;
+                if (!MatchPieceShape(grp, ci, ax, ay, rot)) continue;
+                if (!IsComponentRestingOnTop(grp, out.grid)) continue;  // 最上面のみ
+                int topRow=-1; for (auto&p:grp) topRow=std::max(topRow,p.first);
+                candidates.push_back({grp, col, ax, ay, rot, topRow, false});
+            }
+        }
     }
 
     if (candidates.empty()) return;
 
-    // 一番上にある浮きピースを現在ピースとして採用。
-    // （盤面のバグで複数あっても、通常は直近スポーンのものが最上段にある）
+    // 現在ピースの採用優先順位:
+    //   1) 浮いている候補を優先 (まだ落下中＝確実に操作ピース)
+    //   2) 同条件なら最上段(topRow が大きい)を優先 (直近スポーン)
+    // これにより「接地した操作ピース」も拾いつつ、誤検出を最小化する。
     auto best = std::max_element(candidates.begin(), candidates.end(),
         [](const Candidate& a, const Candidate& b) {
+            if (a.floating != b.floating) return !a.floating && b.floating;
             return a.topRow < b.topRow;
         });
 

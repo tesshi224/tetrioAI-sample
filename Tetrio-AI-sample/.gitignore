@@ -1,0 +1,18 @@
+# コンパイル済みバイナリ / テスト実行ファイル
+e2e_buggy
+e2e_fixed
+plan_test
+coord_test
+ghost_plan_test
+pipeline_test
+vision_sep_test
+
+# オブジェクト/実行ファイル
+*.o
+*.obj
+*.exe
+*.out
+
+# 一時ファイル
+/tmp/
+*.log
