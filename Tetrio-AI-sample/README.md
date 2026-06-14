@@ -7,7 +7,7 @@ TETR.IO デスクトップ版向けのテトリス AI。画面キャプチャ、
 - [概要](#概要)
 - [ファイル構成](#ファイル構成)
 - [必要環境](#必要環境)
-- [ビルド方法](#ビルド方法)
+- [ビルド方法 (Windows)](#ビルド方法-windows)
 - [動作方法](#動作方法)
 - [トラブルシューティング](#トラブルシューティング)
 - [アーキテクチャ](#アーキテクチャ)
@@ -27,7 +27,7 @@ TETR.IO デスクトップ版向けのテトリス AI。画面キャプチャ、
 - **Vision**: OpenCV による TETR.IO 画面のリアルタイム解析 (盤面・NEXT・HOLD)
 - **入力**: Windows `SendInput` による非同期キー送信 (SPSC キュー)
 - **対象ゲーム**: TETR.IO (デスクトップ版)
-- **開発環境**: Linux (Steam Deck) で開発、Windows 11 で実行
+- **実行環境**: Windows 10 / 11
 
 ---
 
@@ -88,34 +88,71 @@ TETR.IO デスクトップ版向けのテトリス AI。画面キャプチャ、
 
 ---
 
-## ビルド方法
+## ビルド方法 (Windows)
 
-### 方法 1: CMake 統合ビルド (Windows, 推奨)
+本プロジェクトは **Windows 上でのビルド** を前提としています。
+全機能 (画面キャプチャ + 認識 + AI + 自動入力) を使う場合は **方法 1 (CMake 統合ビルド)**、
+AI 思考ルーチンだけを試したい場合は **方法 2 (AI 単体ビルド)** を使ってください。
 
-OpenCV + Vision + AI + 自動入力の全機能をビルドします。
+### 事前準備
+
+| 必要なもの | 入手方法 |
+|---|---|
+| Visual Studio 2019 以降 | [visualstudio.microsoft.com](https://visualstudio.microsoft.com/) から「C++ によるデスクトップ開発」ワークロードを選択してインストール |
+| CMake 3.16+ | Visual Studio インストーラに同梱 (個別コンポーネント「C++ CMake ツール」)、または [cmake.org](https://cmake.org/download/) |
+| OpenCV 4.x | [opencv.org](https://opencv.org/releases/) のプリビルド、または後述の vcpkg |
+
+> 方法 2 (AI 単体) だけなら OpenCV は不要です。
+
+---
+
+### 方法 1: CMake 統合ビルド (推奨 / 全機能)
+
+OpenCV + Vision + AI + 自動入力をすべてビルドします。
+
+**手順 (Developer Command Prompt for VS / x64 Native Tools Command Prompt を開く)**:
 
 ```cmd
-mkdir build && cd build
+:: 1. リポジトリ直下に移動
+cd Tetrio-AI-sample
 
-:: OpenCV パスを指定してビルド
-cmake .. -G "Visual Studio 17 2022" -DOpenCV_DIR="C:\opencv\build"
+:: 2. ビルドディレクトリを作成
+mkdir build
+cd build
+
+:: 3. OpenCV のパスを指定して CMake を構成
+::    (C:\opencv\build は OpenCV を展開したパスに合わせて変更)
+cmake .. -G "Visual Studio 17 2022" -A x64 -DOpenCV_DIR="C:\opencv\build"
+
+:: 4. Release ビルド
 cmake --build . --config Release --parallel
 ```
 
-または `build_integrated.bat` を使用:
+ビルド成功後、実行ファイルは `build\Release\` に生成されます
+(`tetris_integrated.exe` / `tetris_vision.exe` / `tetris_ai.exe` / `calibration_tool.exe`)。
+
+> Visual Studio 2019 を使う場合は `-G "Visual Studio 16 2019"` を指定してください。
+
+#### バッチファイルを使う場合
 
 ```cmd
 :: build_integrated.bat 内の OPENCV_DIR を環境に合わせて編集してから実行
 build_integrated.bat
 ```
 
-#### vcpkg を使う場合
+#### vcpkg で OpenCV を導入する場合
+
+OpenCV を手動で用意せず、vcpkg に任せる方法です。
 
 ```cmd
+:: vcpkg で OpenCV をインストール
 vcpkg install opencv4:x64-windows
 
+:: ツールチェインファイルを指定して構成
+cd Tetrio-AI-sample
 mkdir build && cd build
-cmake .. -DCMAKE_TOOLCHAIN_FILE="C:\vcpkg\scripts\buildsystems\vcpkg.cmake"
+cmake .. -G "Visual Studio 17 2022" -A x64 ^
+  -DCMAKE_TOOLCHAIN_FILE="C:\vcpkg\scripts\buildsystems\vcpkg.cmake"
 cmake --build . --config Release --parallel
 ```
 
@@ -126,24 +163,53 @@ cmake --build . --config Release --parallel
 | `BUILD_VISION` | ON | OpenCV Vision モジュールをビルド |
 | `BUILD_INTEGRATED` | ON | 統合実行ファイルをビルド (BUILD_VISION=ON 時のみ) |
 
+AI 単体だけを CMake でビルドしたい場合:
+```cmd
+cmake .. -G "Visual Studio 17 2022" -A x64 -DBUILD_VISION=OFF
+cmake --build . --config Release --parallel
+```
+
+---
+
 ### 方法 2: AI 単体ビルド (OpenCV 不要)
 
-AI 思考ルーチンのみをビルドします。Linux でも動作します。
+AI 思考ルーチンのみをビルドします。OpenCV / Windows API に依存しないため最も手軽です。
 
-**Windows (MSVC — Developer Command Prompt)**:
+**MSVC (Developer Command Prompt for VS で実行)**:
 ```cmd
+cd Tetrio-AI-sample
 build.bat
 ```
 
-**Windows (MinGW)**:
+**MinGW (g++ が PATH にある状態)**:
 ```cmd
+cd Tetrio-AI-sample
 build.bat mingw
 ```
 
-**Linux / macOS**:
+`build.bat` が無い環境や手動でコンパイルする場合は、`src` フォルダで直接:
+```cmd
+cd Tetrio-AI-sample\src
+cl /EHsc /O2 /std:c++17 /utf-8 main.cpp TetrisAI.cpp /Fe:..\tetris_ai.exe
+```
+
+> 日本語 Windows の MSVC では `/utf-8` フラグが必須です (詳細はトラブルシューティング参照)。
+
+ビルド後、`tetris_ai.exe` が生成されます。
+
+---
+
+### (参考) Linux / macOS での AI 単体ビルド
+
+AI コアはクロスプラットフォームなので、Linux / macOS でも GCC / Clang でビルドできます
+(Vision / 自動入力は Windows 専用)。
+
 ```bash
+cd Tetrio-AI-sample
 ./build.sh
 ```
+
+---
 
 ### ビルドターゲット一覧
 
